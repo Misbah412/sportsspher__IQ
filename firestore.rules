@@ -1,0 +1,81 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Default deny
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // Global helpers
+    function isSignedIn() { return request.auth != null; }
+    function isVerified() { return isSignedIn() && request.auth.token.email_verified == true; }
+    function isOwner(userId) { return isSignedIn() && request.auth.uid == userId; }
+    function isAdmin() { 
+      return isSignedIn() && (
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid)) ||
+        request.auth.token.email == "maimunamisbah04@gmail.com"
+      );
+    }
+    function incoming() { return request.resource.data; }
+    function existing() { return resource.data; }
+    function isValidId(id) { return id is string && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$'); }
+
+    // User Profile Validation
+    function isValidUserForCreate(data) {
+      return data.keys().hasAll(['userId', 'email', 'createdAt', 'role']) &&
+             data.userId == request.auth.uid &&
+             data.email is string &&
+             (data.displayName == null || data.displayName is string) &&
+             data.role in ['user', 'admin'] &&
+             data.createdAt == request.time;
+    }
+
+    function isValidUserForUpdate(data, existingData) {
+      return data.keys().hasAll(['userId', 'email', 'createdAt', 'role']) &&
+             data.userId == existingData.userId &&
+             data.email == existingData.email &&
+             (data.displayName == null || data.displayName is string) &&
+             data.role == existingData.role &&
+             data.createdAt == existingData.createdAt;
+    }
+
+    match /users/{userId} {
+      allow get: if isOwner(userId) || isAdmin();
+      allow list: if isAdmin();
+      allow create: if isOwner(userId) && isValidUserForCreate(incoming());
+      allow update: if isOwner(userId) && isValidUserForUpdate(incoming(), existing()) && 
+                    incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'photoURL', 'onboardingCompleted', 'emailNotifications', 'preferredSports']);
+    }
+
+    match /users/{userId}/wishlist/{productId} {
+      allow read, write: if isOwner(userId);
+    }
+
+    // Order Validation
+    function isValidOrder(data) {
+      return data.keys().hasAll(['userId', 'totalAmount', 'status', 'createdAt', 'items', 'currency', 'address']) &&
+             data.userId == request.auth.uid &&
+             data.totalAmount is number &&
+             data.totalAmount >= 0 &&
+             data.status in ['pending', 'completed', 'cancelled'] &&
+             data.createdAt == request.time &&
+             data.items is list &&
+             data.items.size() > 0 &&
+             data.currency == 'INR' &&
+             data.address is string;
+    }
+
+    match /orders/{orderId} {
+      allow get: if (isSignedIn() && existing().userId == request.auth.uid) || isAdmin();
+      allow list: if (isSignedIn() && resource.data.userId == request.auth.uid) || isAdmin();
+      allow create: if isSignedIn() && isValidOrder(incoming());
+      allow update: if isAdmin(); // Admins can update status
+      allow delete: if false;
+    }
+
+    match /admins/{userId} {
+      allow read: if isSignedIn();
+      allow write: if isAdmin();
+    }
+  }
+}
